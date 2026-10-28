@@ -5,3 +5,10 @@ __pycache__/
 .vscode/
 .coverage
 htmlcov/
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.venv/
+venv/
+.venv/
+.conda/
