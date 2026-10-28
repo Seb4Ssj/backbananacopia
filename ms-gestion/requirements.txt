@@ -1,0 +1,4 @@
+Django==5.2.4
+djangorestframework==3.18.3
+django-cors-headers==4.9.0
+pymongo==4.19.0
