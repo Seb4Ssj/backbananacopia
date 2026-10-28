@@ -8,7 +8,7 @@ from usuarios.views import (
 )
 
 # Cambiamos urlpatterns por usuarios_urlpatterns para que coincida con lo que pide el config/urls.py
-usuarios_urlpatterns = [
+urlpatterns = [
     path('usuarios/', main_usuarios, name='main_usuarios'),
     path('usuarios/<int:usuario_id>/', usuario_ver, name='usuario_ver'),
     path('usuarios/<int:usuario_id>/actualiza/', usuario_actualiza, name='usuario_actualiza'),
