@@ -1,0 +1,91 @@
+import os
+import mercadopago
+from transbank.webpay.webpay_plus.transaction import Transaction
+
+
+class PaymentService:
+
+    # -------------------------------------------------------------
+    # 1. WEBPAY PLUS
+    # -------------------------------------------------------------
+    @staticmethod
+    def iniciar_webpay(orden_id: str, sesion_id: str, monto_clp: int):
+        """Inicia transacción en Sandbox de Transbank (CLP)."""
+        tx = Transaction()
+        tx.configure_for_testing()
+        return_url = os.getenv(
+            "TRANSBANK_RETURN_URL",
+            "http://localhost:5173/checkout/transbank/retorno"
+        )
+        response = tx.create(
+            buy_order=str(orden_id),
+            session_id=str(sesion_id),
+            amount=int(monto_clp),
+            return_url=return_url
+        )
+        return {
+            "metodo": "WEBPAY",
+            "token": response.get("token"),
+            "url_pago": response.get("url")
+        }
+
+    @staticmethod
+    def confirmar_webpay(token_ws: str):
+        """Confirma la transacción con el token de retorno."""
+        tx = Transaction()
+        tx.configure_for_testing()
+        response = tx.commit(token=token_ws)
+        # response['response_code'] == 0 indica transacción aprobada
+        return response
+
+    # -------------------------------------------------------------
+    # 2. MERCADO PAGO
+    # -------------------------------------------------------------
+    @staticmethod
+    def iniciar_mercadopago(orden_id: str, items: list, pagador_email: str):
+        """Crea una preferencia de pago en Mercado Pago Sandbox."""
+        access_token = os.getenv("MERCADOPAGO_ACCESS_TOKEN", "TEST-TOKEN")
+        sdk = mercadopago.SDK(access_token)
+
+        preference_data = {
+            "items": items,
+            "payer": {"email": pagador_email},
+            "external_reference": str(orden_id),
+            "back_urls": {
+                "success": os.getenv("MERCADOPAGO_BACK_URL_SUCCESS"),
+                "failure": os.getenv("MERCADOPAGO_BACK_URL_FAILURE"),
+                "pending": os.getenv("MERCADOPAGO_BACK_URL_PENDING"),
+            },
+            "auto_return": "approved"
+        }
+
+        preference_response = sdk.preference().create(preference_data)
+        preference = preference_response.get("response", {})
+        return {
+            "metodo": "MERCADOPAGO",
+            "preference_id": preference.get("id"),
+            "init_point_sandbox": preference.get("sandbox_init_point")
+        }
+
+    # -------------------------------------------------------------
+    # 3. TRANSFERENCIA BANCARIA DIRECTA
+    # -------------------------------------------------------------
+    @staticmethod
+    def obtener_datos_transferencia(orden_id: str, monto_clp: int):
+        """Retorna instrucciones e información de cuenta para pago manual."""
+        return {
+            "metodo": "TRANSFERENCIA",
+            "instrucciones": (
+                f"Transfiera exactamente ${monto_clp:,} CLP e indique en el asunto/comentario "
+                f"el número de orden: #{orden_id}."
+            ),
+            "cuenta": {
+                "banco": os.getenv("TRANSFERENCIA_BANCO"),
+                "tipo_cuenta": os.getenv("TRANSFERENCIA_TIPO_CUENTA"),
+                "numero_cuenta": os.getenv("TRANSFERENCIA_NUMERO_CUENTA"),
+                "titular": os.getenv("TRANSFERENCIA_TITULAR"),
+                "rut": os.getenv("TRANSFERENCIA_RUT"),
+                "email_comprobante": os.getenv("TRANSFERENCIA_EMAIL"),
+            },
+            "estado_pago": "PENDIENTE_COMPROBANTE"
+        }
