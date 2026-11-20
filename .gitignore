@@ -5,3 +5,5 @@ __pycache__/
 .vscode/
 .coverage
 htmlcov/
+.neon
+node_modules/

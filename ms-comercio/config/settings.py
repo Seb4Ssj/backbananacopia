@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
 from datetime import timedelta
+from urllib.parse import parse_qs, unquote, urlparse
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR.parent / '.env')
+load_dotenv(BASE_DIR.parent / '.env.local', override=True)
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-comercio-key')
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
@@ -56,20 +58,44 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-# BASE DE DATOS: PostgreSQL - Esquema Comercio
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'bananascript_db'),
-        'USER': os.getenv('DB_USER', 'postgres'),
-        'PASSWORD': os.getenv('DB_PASSWORD', 'tu_password'),
-        'HOST': os.getenv('DB_HOST', 'localhost'),
-        'PORT': os.getenv('DB_PORT', '5432'),
-        'OPTIONS': {
-            'options': f"-c search_path={os.getenv('DB_SCHEMA_COMERCIO', 'esquema_comercio')},public"
-        },
+# BASE DE DATOS: PostgreSQL / Neon - Esquema Comercio
+# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexión directa.
+_db_url = os.getenv('DATABASE_URL_UNPOOLED') or os.getenv('DATABASE_URL')
+_schema_comercio = os.getenv('DB_SCHEMA_COMERCIO', 'esquema_comercio')
+
+if _db_url:
+    _parsed = urlparse(_db_url)
+    _query = parse_qs(_parsed.query)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': _parsed.path.lstrip('/'),
+            'USER': unquote(_parsed.username or ''),
+            'PASSWORD': unquote(_parsed.password or ''),
+            'HOST': _parsed.hostname,
+            'PORT': str(_parsed.port or 5432),
+            'OPTIONS': {
+                'options': f"-c search_path={_schema_comercio},public",
+                'sslmode': os.getenv('DB_SSLMODE') or _query.get('sslmode', ['require'])[0],
+            },
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.getenv('DB_NAME', 'bananascript_db'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'tu_password'),
+            'HOST': os.getenv('DB_HOST', 'localhost'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+            'OPTIONS': {
+                'options': f"-c search_path={_schema_comercio},public"
+            },
+        }
+    }
+    if os.getenv('DB_SSLMODE'):
+        DATABASES['default']['OPTIONS']['sslmode'] = os.getenv('DB_SSLMODE')
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},

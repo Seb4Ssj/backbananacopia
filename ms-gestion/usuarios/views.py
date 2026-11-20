@@ -1,74 +1,289 @@
-from rest_framework.decorators import api_view
-from rest_framework.response import Response
-from rest_framework import status
-from usuarios.models import Usuario
-from usuarios.serializers import UsuarioSerializer
+import logging
 
-# 1. LISTAR Y CREAR (Lógica base de los Tutoriales 04 y 06)
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from usuarios.models import Usuario
+from usuarios.permissions import EsAdmin, obtener_perfil
+from usuarios.serializers import (
+    ActivacionSerializer,
+    RegistroClienteSerializer,
+    UsuarioCrearSerializer,
+    UsuarioEditarSerializer,
+    UsuarioSerializer,
+)
+from usuarios.services import enviar_correo_activacion
+
+logger = logging.getLogger(__name__)
+User = get_user_model()
+
+NO_ENCONTRADO = {'error': 'Hubo un error: registro no encontrado'}
+ULTIMO_ADMIN = {'error': 'Operación no permitida: es el último administrador activo del sistema.'}
+
+
+def _obtener_usuario(usuario_id):
+    return Usuario.objects.select_related('user').filter(pk=usuario_id).first()
+
+
+def _es_el_mismo(request, usuario):
+    perfil = obtener_perfil(request.user)
+    return perfil is not None and perfil.pk == usuario.pk
+
+
+def _crear_usuario_pendiente(serializer, rol=None):
+    """Crea User inactivo + Usuario Pendiente, genera token de 24h y envía correo."""
+    try:
+        with transaction.atomic():
+            data = serializer.validated_data
+            email = data['email']
+            user = User(
+                username=email,
+                email=email,
+                is_active=False,
+                first_name=data['nombre'],
+                last_name=data['apellido'],
+            )
+            user.set_unusable_password()
+            user.save()
+
+            save_kwargs = {'user': user, 'state': Usuario.STATE_PENDIENTE}
+            if rol is not None:
+                save_kwargs['rol'] = rol
+            usuario = serializer.save(**save_kwargs)
+            token = usuario.generar_token_activacion()
+            enviar_correo_activacion(usuario, token)
+    except Exception:
+        logger.exception('Error al crear usuario / enviar correo de activación')
+        return Response(
+            {'error': 'No se pudo enviar el correo de activación. El usuario no fue creado.'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    return Response(
+        {'mensaje': 'Usuario creado. Se envió un enlace de activación válido por 24 horas.',
+         'data': UsuarioSerializer(usuario).data},
+        status=status.HTTP_201_CREATED,
+    )
+
+
+# 0. AUTO-REGISTRO PÚBLICO (siempre rol CLIENTE)
+@extend_schema(request=RegistroClienteSerializer, responses={201: UsuarioSerializer})
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def auth_registro(request):
+    serializer = RegistroClienteSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    return _crear_usuario_pendiente(serializer, rol=Usuario.ROL_CLIENTE)
+
+
+# 1. LISTAR Y CREAR (RF-11)
+@extend_schema(methods=['GET'], responses={200: UsuarioSerializer(many=True)})
+@extend_schema(methods=['POST'], request=UsuarioCrearSerializer, responses={201: UsuarioSerializer})
 @api_view(['GET', 'POST'])
+@permission_classes([EsAdmin])
 def main_usuarios(request):
     if request.method == 'GET':
-        # Filtra por state='Activo' y ordena igual que en el Tutorial 04
-        usuario_listado = Usuario.objects.filter(state='Activo').order_by('nombre')
-        serializer = UsuarioSerializer(usuario_listado, many=True)
+        usuarios = Usuario.objects.all().order_by('nombre')
+        state = request.query_params.get('state')
+        if state:
+            usuarios = usuarios.filter(state=state)
+        serializer = UsuarioSerializer(usuarios, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
-    elif request.method == 'POST':
-        # Valida con is_valid() y persiste con save() como en el Tutorial 06
-        serializer = UsuarioSerializer(data=request.data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
+    serializer = UsuarioCrearSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    return _crear_usuario_pendiente(serializer)
+
+
+# 2. ACTIVAR CUENTA CON EL ENLACE (RF-11) - público
+@extend_schema(request=ActivacionSerializer, responses={200: OpenApiTypes.OBJECT})
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def usuario_activar(request):
+    serializer = ActivacionSerializer(data=request.data)
+    if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-# 2. VER DETALLE (Lógica del Tutorial 05 - habilidad_ver)
+    token_hash = Usuario.hash_token(serializer.validated_data['token'])
+    usuario = Usuario.objects.select_related('user').filter(
+        activation_token_hash=token_hash, state=Usuario.STATE_PENDIENTE
+    ).first()
+
+    if usuario is None:
+        return Response({'error': 'Enlace de activación inválido o ya utilizado.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    if not usuario.token_vigente():
+        return Response({'error': 'El enlace de activación expiró. Solicita uno nuevo al administrador.'},
+                        status=status.HTTP_410_GONE)
+
+    with transaction.atomic():
+        user = usuario.user
+        if user is None:
+            user = User(username=usuario.email, email=usuario.email)
+        user.set_password(serializer.validated_data['password'])
+        user.is_active = True
+        user.save()
+
+        usuario.user = user
+        usuario.state = Usuario.STATE_ACTIVO
+        usuario.activation_token_hash = None   # token de un solo uso
+        usuario.activation_expires = None
+        usuario.save()
+
+    return Response({'mensaje': 'Cuenta activada correctamente. Ya puedes iniciar sesión.'},
+                    status=status.HTTP_200_OK)
+
+
+# 3. REENVIAR ENLACE DE ACTIVACIÓN (genera uno nuevo e invalida el anterior)
+@extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
+@api_view(['POST'])
+@permission_classes([EsAdmin])
+def usuario_reenviar_activacion(request, usuario_id):
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
+    if usuario.state != Usuario.STATE_PENDIENTE:
+        return Response({'error': 'Solo se puede reenviar la activación a usuarios pendientes.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+    try:
+        token = usuario.generar_token_activacion()
+        enviar_correo_activacion(usuario, token)
+    except Exception:
+        logger.exception('Error al reenviar correo de activación')
+        return Response({'error': 'No se pudo enviar el correo de activación.'},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return Response({'mensaje': 'Se envió un nuevo enlace de activación válido por 24 horas.'},
+                    status=status.HTTP_200_OK)
+
+
+# 4. VER DETALLE
+@extend_schema(responses={200: UsuarioSerializer})
 @api_view(['GET'])
+@permission_classes([EsAdmin])
 def usuario_ver(request, usuario_id):
-    # Validación de existencia con .count() como en el Tutorial 05
-    usuario_count = Usuario.objects.filter(pk=usuario_id).count()
-    if usuario_count <= 0:
-        return Response({'error': 'Hubo un error: registro no encontrado'}, status=status.HTTP_404_NOT_FOUND)
-    
-    usuario_data = Usuario.objects.get(pk=usuario_id)
-    serializer = UsuarioSerializer(usuario_data)
-    return Response(serializer.data, status=status.HTTP_200_OK)
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
+    return Response(UsuarioSerializer(usuario).data, status=status.HTTP_200_OK)
 
-# 3. ACTUALIZAR (Lógica del Tutorial 05 y 06)
+
+# 5. EDITAR OTROS USUARIOS (RF-13, protege último admin RF-15)
+@extend_schema(methods=['GET'], responses={200: UsuarioSerializer})
+@extend_schema(methods=['PUT', 'PATCH'], request=UsuarioEditarSerializer, responses={200: UsuarioSerializer})
 @api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([EsAdmin])
 def usuario_actualiza(request, usuario_id):
-    usuario_count = Usuario.objects.filter(pk=usuario_id).count()
-    if usuario_count <= 0:
-        return Response({'error': 'Hubo un error: registro no encontrado'}, status=status.HTTP_404_NOT_FOUND)
-
-    usuario_data = Usuario.objects.get(pk=usuario_id)
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
 
     if request.method == 'GET':
-        serializer = UsuarioSerializer(usuario_data)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(UsuarioSerializer(usuario).data, status=status.HTTP_200_OK)
 
-    serializer = UsuarioSerializer(usuario_data, data=request.data, partial=True)
-    if serializer.is_valid():
-        serializer.save()
-        return Response({'mensaje': 'Usuario actualizado', 'data': serializer.data}, status=status.HTTP_200_OK)
-    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    serializer = UsuarioEditarSerializer(usuario, data=request.data, partial=(request.method == 'PATCH'))
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-# 4. BLOQUEAR (Lógica del Tutorial 05 - habilidad_bloquea)
-@api_view(['POST', 'PATCH', 'GET'])
+    with transaction.atomic():
+        # Bloqueo de fila para evitar condiciones de carrera al quitar el rol al último admin
+        list(Usuario.admins_activos().select_for_update())
+        usuario.refresh_from_db()
+        if ('rol' in serializer.validated_data
+                and serializer.validated_data['rol'] != Usuario.ROL_ADMIN
+                and usuario.es_ultimo_admin()):
+            return Response(ULTIMO_ADMIN, status=status.HTTP_409_CONFLICT)
+
+        usuario = serializer.save()
+        if usuario.user:
+            usuario.user.username = usuario.email
+            usuario.user.email = usuario.email
+            usuario.user.first_name = usuario.nombre
+            usuario.user.last_name = usuario.apellido
+            usuario.user.save(update_fields=['username', 'email', 'first_name', 'last_name'])
+
+    return Response({'mensaje': 'Usuario actualizado', 'data': UsuarioSerializer(usuario).data},
+                    status=status.HTTP_200_OK)
+
+
+# 6. BLOQUEAR (RF-14, protege último admin RF-15)
+@extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
+@api_view(['POST', 'PATCH'])
+@permission_classes([EsAdmin])
 def usuario_bloquea(request, usuario_id):
-    usuario_count = Usuario.objects.filter(pk=usuario_id).count()
-    if usuario_count <= 0:
-        return Response({'error': 'Hubo un error: registro no encontrado'}, status=status.HTTP_404_NOT_FOUND)
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
+    if _es_el_mismo(request, usuario):
+        return Response({'error': 'No puedes bloquear tu propia cuenta.'}, status=status.HTTP_400_BAD_REQUEST)
+    if usuario.state == Usuario.STATE_BLOQUEADO:
+        return Response({'error': 'El usuario ya está bloqueado.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    # Actualización lógica del campo 'state' sin eliminar de la base de datos
-    Usuario.objects.filter(pk=usuario_id).update(state='Bloqueado')
+    with transaction.atomic():
+        list(Usuario.admins_activos().select_for_update())
+        usuario.refresh_from_db()
+        if usuario.es_ultimo_admin():
+            return Response(ULTIMO_ADMIN, status=status.HTTP_409_CONFLICT)
+
+        usuario.state = Usuario.STATE_BLOQUEADO
+        usuario.save(update_fields=['state', 'updated'])
+        if usuario.user:
+            # is_active=False hace que simplejwt rechace sus tokens y no pueda iniciar sesión
+            usuario.user.is_active = False
+            usuario.user.save(update_fields=['is_active'])
+
     return Response({'mensaje': 'Usuario bloqueado correctamente'}, status=status.HTTP_200_OK)
 
-# 5. ELIMINAR (Lógica del Tutorial 05 - habilidad_elimina)
-@api_view(['DELETE', 'POST'])
-def usuario_elimina(request, usuario_id):
-    usuario_count = Usuario.objects.filter(pk=usuario_id).count()
-    if usuario_count <= 0:
-        return Response({'error': 'Hubo un error: registro no encontrado'}, status=status.HTTP_404_NOT_FOUND)
 
-    Usuario.objects.filter(pk=usuario_id).delete()
+# 7. DESBLOQUEAR (RF-14)
+@extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
+@api_view(['POST', 'PATCH'])
+@permission_classes([EsAdmin])
+def usuario_desbloquea(request, usuario_id):
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
+    if usuario.state != Usuario.STATE_BLOQUEADO:
+        return Response({'error': 'El usuario no está bloqueado.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    with transaction.atomic():
+        activado = bool(usuario.user and usuario.user.has_usable_password())
+        usuario.state = Usuario.STATE_ACTIVO if activado else Usuario.STATE_PENDIENTE
+        usuario.save(update_fields=['state', 'updated'])
+        if usuario.user and activado:
+            usuario.user.is_active = True
+            usuario.user.save(update_fields=['is_active'])
+
+    return Response({'mensaje': 'Usuario desbloqueado correctamente', 'state': usuario.state},
+                    status=status.HTTP_200_OK)
+
+
+# 8. ELIMINAR (protege último admin RF-15)
+@extend_schema(request=None, responses={200: OpenApiTypes.OBJECT})
+@api_view(['DELETE'])
+@permission_classes([EsAdmin])
+def usuario_elimina(request, usuario_id):
+    usuario = _obtener_usuario(usuario_id)
+    if usuario is None:
+        return Response(NO_ENCONTRADO, status=status.HTTP_404_NOT_FOUND)
+    if _es_el_mismo(request, usuario):
+        return Response({'error': 'No puedes eliminar tu propia cuenta.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    with transaction.atomic():
+        list(Usuario.admins_activos().select_for_update())
+        usuario.refresh_from_db()
+        if usuario.es_ultimo_admin():
+            return Response(ULTIMO_ADMIN, status=status.HTTP_409_CONFLICT)
+        user = usuario.user
+        usuario.delete()
+        if user:
+            user.delete()
+
     return Response({'mensaje': 'Usuario eliminado definitivamente'}, status=status.HTTP_200_OK)

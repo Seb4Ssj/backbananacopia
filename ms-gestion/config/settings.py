@@ -1,11 +1,13 @@
 import os
 from pathlib import Path
 from datetime import timedelta
+from urllib.parse import parse_qs, unquote, urlparse
 from dotenv import load_dotenv
 
 # Cargar variables de entorno desde la raíz del backend
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR.parent / '.env')
+load_dotenv(BASE_DIR.parent / '.env.local', override=True)
 
 SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-gestion-key')
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
@@ -58,20 +60,67 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-# BASE DE DATOS: PostgreSQL - Esquema Gestión
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'bananascript_db'),
-        'USER': os.getenv('DB_USER', 'postgres'),
-        'PASSWORD': os.getenv('DB_PASSWORD', 'tu_password'),
-        'HOST': os.getenv('DB_HOST', 'localhost'),
-        'PORT': os.getenv('DB_PORT', '5432'),
-        'OPTIONS': {
-            'options': f"-c search_path={os.getenv('DB_SCHEMA_GESTION', 'esquema_gestion')},public"
-        },
+# BASE DE DATOS: PostgreSQL / Neon - Esquema Gestión
+# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexión directa.
+_db_url = os.getenv('DATABASE_URL_UNPOOLED') or os.getenv('DATABASE_URL')
+_schema_gestion = os.getenv('DB_SCHEMA_GESTION', 'esquema_gestion')
+
+if _db_url:
+    _parsed = urlparse(_db_url)
+    _query = parse_qs(_parsed.query)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': _parsed.path.lstrip('/'),
+            'USER': unquote(_parsed.username or ''),
+            'PASSWORD': unquote(_parsed.password or ''),
+            'HOST': _parsed.hostname,
+            'PORT': str(_parsed.port or 5432),
+            'OPTIONS': {
+                'options': f"-c search_path={_schema_gestion},public",
+                'sslmode': os.getenv('DB_SSLMODE') or _query.get('sslmode', ['require'])[0],
+            },
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.getenv('DB_NAME', 'bananascript_db'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'tu_password'),
+            'HOST': os.getenv('DB_HOST', 'localhost'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+            'OPTIONS': {
+                'options': f"-c search_path={_schema_gestion},public"
+            },
+        }
+    }
+    if os.getenv('DB_SSLMODE'):
+        DATABASES['default']['OPTIONS']['sslmode'] = os.getenv('DB_SSLMODE')
+
+# Permite correr los tests sin PostgreSQL: USE_SQLITE=True python manage.py test
+if os.getenv('USE_SQLITE', 'False') == 'True':
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
+
+# CORREO (envío del enlace de activación - RF-11)
+# En desarrollo se usa el backend de consola: el correo se imprime en la terminal.
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True') == 'True'
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@bananascript.cl')
+
+# ACTIVACIÓN DE CUENTAS
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
+ACTIVATION_TOKEN_HOURS = int(os.getenv('ACTIVATION_TOKEN_HOURS', '24'))
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
