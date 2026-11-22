@@ -1,5 +1,6 @@
 from django.urls import path
 from usuarios.views import (
+    auth_me,
     auth_registro,
     main_usuarios,
     usuario_activar,
@@ -12,6 +13,7 @@ from usuarios.views import (
 )
 
 usuarios_urlpatterns = [
+    path('auth/me/', auth_me, name='auth_me'),
     path('auth/registro/', auth_registro, name='auth_registro'),
     path('usuarios/', main_usuarios, name='main_usuarios'),
     path('usuarios/activar/', usuario_activar, name='usuario_activar'),

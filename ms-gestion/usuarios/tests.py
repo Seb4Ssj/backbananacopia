@@ -147,6 +147,18 @@ class CreacionYActivacionTests(APITestCase):
         }, format='json')
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_auth_me_devuelve_perfil_y_superuser(self):
+        res = self.client.get(reverse('auth_me'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['email'], 'admin@test.cl')
+        self.assertEqual(res.data['rol'], Usuario.ROL_ADMIN)
+
+        su = User.objects.create_superuser('root2', 'root2@test.cl', PASSWORD)
+        self.client.force_authenticate(su)
+        res_su = self.client.get(reverse('auth_me'))
+        self.assertEqual(res_su.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_su.data['rol'], Usuario.ROL_ADMIN)
+
 
 class EdicionYBloqueoTests(APITestCase):
     """EC-37 / RF-13, RF-14, RF-15"""

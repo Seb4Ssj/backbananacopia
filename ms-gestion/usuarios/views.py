@@ -6,7 +6,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from usuarios.models import Usuario
@@ -81,6 +81,28 @@ def auth_registro(request):
     if not serializer.is_valid():
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     return _crear_usuario_pendiente(serializer, rol=Usuario.ROL_CLIENTE)
+
+
+# 0b. PERFIL DEL USUARIO AUTENTICADO (/auth/me/)
+@extend_schema(responses={200: UsuarioSerializer})
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def auth_me(request):
+    perfil = obtener_perfil(request.user)
+    if perfil is not None:
+        if perfil.state == Usuario.STATE_BLOQUEADO:
+            return Response({'error': 'Tu cuenta está bloqueada.'}, status=status.HTTP_403_FORBIDDEN)
+        return Response(UsuarioSerializer(perfil).data, status=status.HTTP_200_OK)
+    if request.user.is_superuser:
+        return Response({
+            'id': 0,
+            'nombre': request.user.first_name or request.user.username,
+            'apellido': request.user.last_name or '',
+            'email': request.user.email or request.user.username,
+            'rol': Usuario.ROL_ADMIN,
+            'state': Usuario.STATE_ACTIVO,
+        }, status=status.HTTP_200_OK)
+    return Response({'error': 'Perfil de usuario no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
 
 
 # 1. LISTAR Y CREAR (RF-11)
