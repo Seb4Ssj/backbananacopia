@@ -23,6 +23,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'drf_spectacular',
     # Apps locales (agrega aquí tu app de catalogo/productos si la tienes creada)
+    'productos',
 ]
 
 MIDDLEWARE = [
@@ -82,19 +83,27 @@ USE_TZ = True
 STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+CORS_ALLOW_CREDENTIALS = True
 
 # REST FRAMEWORK (Criterio CC-03 + JWT)
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'rest_framework_simplejwt.authentication.JWTStatelessUserAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
     ),
     'EXCEPTION_HANDLER': 'config.custom_exceptions.cc03_exception_handler',
 }
+
+# MICROSERVICIOS CONECTADOS
+GESTION_API_URL = os.getenv('GESTION_API_URL', 'http://127.0.0.1:8000/api/v1')
+
 
 # SIMPLE JWT
 SIMPLE_JWT = {
