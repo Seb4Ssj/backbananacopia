@@ -25,6 +25,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'drf_spectacular',
     # Apps locales (agrega aquí tu app de ordenes/pagos si la tienes creada)
+    'carrito',
 ]
 
 MIDDLEWARE = [
