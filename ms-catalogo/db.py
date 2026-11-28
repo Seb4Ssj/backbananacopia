@@ -1,4 +1,5 @@
 import os
+import certifi
 from django.conf import settings
 from pymongo import MongoClient
 
@@ -11,7 +12,10 @@ def get_client() -> MongoClient:
     global _client
     if _client is None:
         mongo_uri = getattr(settings, 'MONGO_URI', None) or os.getenv('MONGO_URI', 'mongodb://localhost:27017')
-        _client = MongoClient(mongo_uri)
+        if '+srv' in mongo_uri or 'mongodb.net' in mongo_uri:
+            _client = MongoClient(mongo_uri, tlsCAFile=certifi.where())
+        else:
+            _client = MongoClient(mongo_uri)
     return _client
 
 def get_db():
