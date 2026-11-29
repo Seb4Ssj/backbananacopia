@@ -38,10 +38,12 @@ class IniciarPagoView(APIView):
             raise ValidationError({'moneda': 'Webpay Plus solo opera en CLP.'})
 
         r = PaymentService.iniciar_webpay(orden['id'], str(request.user.id), orden['total'])
+        email = getattr(request.user, 'email', '') or ''
         Pago.objects.update_or_create(
             orden_id=str(orden['id']),
             defaults={'token': r['token'], 'monto': orden['total'], 'moneda': 'CLP',
-                      'estado': Pago.Estado.INICIADO, 'detalle': None})
+                      'estado': Pago.Estado.INICIADO, 'detalle': None,
+                      'cliente_email': email})
         return Response({'url': r['url_pago'], 'token': r['token']})
 
 

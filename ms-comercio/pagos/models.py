@@ -15,10 +15,14 @@ class Pago(models.Model):
     token = models.CharField(max_length=255, unique=True)
     monto = models.PositiveIntegerField()
     moneda = models.CharField(max_length=3, default='CLP')
+    cliente_email = models.EmailField(blank=True, default='')
     estado = models.CharField(max_length=12, choices=Estado.choices, default=Estado.INICIADO)
     detalle = models.JSONField(null=True, blank=True)
     # Permite reintentar la consolidacion de stock si ms-catalogo no respondio.
     inventario_consolidado = models.BooleanField(default=False)
+    # Pago cobrado pero la reserva vencio o no hay stock: lo resuelve una persona.
+    requiere_revision = models.BooleanField(default=False)
+    motivo_revision = models.CharField(max_length=255, blank=True, default='')
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
 

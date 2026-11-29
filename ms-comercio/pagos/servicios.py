@@ -16,13 +16,16 @@ MAX_INTENTOS_CORREO = 5
 
 # ---------------------------------------------------------------- inventario
 def consolidar_inventario(pago):
-    """Llama a ms-catalogo para descontar stock fisico y reservado.
+    """Llama a ms-catalogo para consumir la reserva y descontar stock fisico.
 
     El endpoint es idempotente: reintentar no descuenta dos veces.
-    Devuelve True si quedo consolidado.
+    Devuelve True si quedo consolidado. Si ms-catalogo responde 409 (reserva
+    vencida o sin stock) el pago se marca para revision manual y no se reintenta.
     """
     if pago.inventario_consolidado:
         return True
+    if pago.requiere_revision:
+        return False
     orden = ordenes_adapter.obtener_orden(pago.orden_id)
     if not orden:
         return False
@@ -40,6 +43,13 @@ def consolidar_inventario(pago):
         pago.inventario_consolidado = True
         pago.save(update_fields=['inventario_consolidado', 'actualizado_en'])
         return True
+    if r.status_code == 409:
+        pago.requiere_revision = True
+        pago.motivo_revision = r.text[:255]
+        pago.save(update_fields=['requiere_revision', 'motivo_revision', 'actualizado_en'])
+        log.error('REVISION MANUAL: pago %s cobrado pero consolidar dio 409: %s',
+                  pago.orden_id, r.text[:200])
+        return False
     log.warning('consolidar %s respondio %s: %s', pago.orden_id, r.status_code, r.text[:200])
     return False
 
@@ -60,7 +70,8 @@ def encolar_correos_orden(orden, pago):
     """Crea un correo para el cliente y otro para el administrador (una sola vez por orden)."""
     asunto = f'Orden #{orden["id"]} confirmada'
     cuerpo = _cuerpo_comprobante(orden, pago)
-    for destinatario in {orden['cliente_email'], settings.ADMIN_EMAIL}:
+    destinatarios = {d for d in (orden['cliente_email'], settings.ADMIN_EMAIL) if d}
+    for destinatario in destinatarios:
         CorreoPendiente.objects.get_or_create(
             orden_id=str(orden['id']), destinatario=destinatario,
             defaults={'asunto': asunto, 'cuerpo': cuerpo})
@@ -98,6 +109,7 @@ def completar_postpago(pago):
 
 def reintentar_pendientes():
     """Para el comando de cron: reintenta consolidaciones y correos que fallaron."""
-    for pago in Pago.objects.filter(estado=Pago.Estado.CONFIRMADO, inventario_consolidado=False):
+    for pago in Pago.objects.filter(
+            estado=Pago.Estado.CONFIRMADO, inventario_consolidado=False, requiere_revision=False):
         consolidar_inventario(pago)
     return procesar_correos()
