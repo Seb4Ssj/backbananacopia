@@ -17,13 +17,14 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    # Librerías de API
+    # Librerias de API
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
     'drf_spectacular',
-    # Apps locales (agrega aquí tu app de catalogo/productos si la tienes creada)
+    # Apps locales
     'productos',
+    'reservas',
 ]
 
 MIDDLEWARE = [
@@ -118,7 +119,7 @@ SIMPLE_JWT = {
 # SPECTACULAR / SWAGGER
 SPECTACULAR_SETTINGS = {
     'TITLE': 'BananaScript API - ms-catalogo',
-    'DESCRIPTION': 'Microservicio NoSQL de Productos, Categorías y Stock en MongoDB.',
+    'DESCRIPTION': 'Microservicio NoSQL de Productos, Categorias y Stock en MongoDB.',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,

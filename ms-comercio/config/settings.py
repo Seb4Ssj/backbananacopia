@@ -19,14 +19,15 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    # Librerías de API
+    # Librerias de API
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
     'drf_spectacular',
-    # Apps locales (agrega aquí tu app de ordenes/pagos si la tienes creada)
+    # Apps locales
     'carrito',
     'pagos',
+    'comercio',
 ]
 
 MIDDLEWARE = [
@@ -61,7 +62,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # BASE DE DATOS: PostgreSQL / Neon - Esquema Comercio
-# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexión directa.
+# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexion directa.
 _db_url = os.getenv('DATABASE_URL_UNPOOLED') or os.getenv('DATABASE_URL')
 _schema_comercio = os.getenv('DB_SCHEMA_COMERCIO', 'esquema_comercio')
 
@@ -139,7 +140,7 @@ SIMPLE_JWT = {
 # SPECTACULAR / SWAGGER
 SPECTACULAR_SETTINGS = {
     'TITLE': 'BananaScript API - ms-comercio',
-    'DESCRIPTION': 'Microservicio de Carrito, Órdenes y Pasarelas de Pago (Webpay, MP, Transferencia).',
+    'DESCRIPTION': 'Microservicio de Carrito, Ordenes y Pasarelas de Pago (Webpay, MP, Transferencia).',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
@@ -148,6 +149,7 @@ SPECTACULAR_SETTINGS = {
 # PAGOS (HU-13, HU-14, HU-15)
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
 ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@bananascript.cl')
+# URL de ms-catalogo: la usan pagos (consolidar) y comercio (reservas)
 CATALOGO_URL = os.getenv('CATALOGO_URL', 'http://localhost:8002')
 SERVICE_TOKEN = os.getenv('SERVICE_TOKEN', '')  # autenticacion entre microservicios
 
