@@ -3,11 +3,6 @@ from django.utils import timezone
 
 
 class Pago(models.Model):
-    """Transaccion de pago de una orden (HU-13 / HU-14).
-
-    orden_id es texto a proposito: no depende del modelo Orden que esta
-    construyendo otro integrante del equipo.
-    """
 
     class Estado(models.TextChoices):
         INICIADO = 'INICIADO'
