@@ -1,7 +1,7 @@
 from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
-from usuarios.models import Usuario
+from usuarios.models import MensajeContacto, Usuario
 
 ROLES_VALIDOS = [Usuario.ROL_ADMIN, Usuario.ROL_CLIENTE]
 
@@ -78,3 +78,36 @@ class ActivacionSerializer(serializers.Serializer):
             raise serializers.ValidationError({'password_confirm': 'Las contraseñas no coinciden.'})
         validate_password(attrs['password'])
         return attrs
+
+
+
+class MensajeContactoCrearSerializer(serializers.ModelSerializer):
+    """
+    Entrada pública del formulario de contacto (RF-05).
+    Acepta 'contenido' como alias de 'mensaje' para facilitar la conexión con el frontend.
+    """
+    nombre = serializers.CharField(min_length=2, max_length=100)
+    correo = serializers.EmailField()
+    asunto = serializers.CharField(max_length=150, required=False, allow_blank=True, default='')
+    mensaje = serializers.CharField(min_length=10, max_length=2000, required=False)
+    contenido = serializers.CharField(min_length=10, max_length=2000, required=False, write_only=True)
+
+    class Meta:
+        model = MensajeContacto
+        fields = ['nombre', 'correo', 'asunto', 'mensaje', 'contenido']
+
+    def validate(self, attrs):
+        contenido = attrs.pop('contenido', None)
+        if not attrs.get('mensaje') and contenido:
+            attrs['mensaje'] = contenido
+        if not attrs.get('mensaje'):
+            raise serializers.ValidationError({'mensaje': 'Este campo es requerido.'})
+        return attrs
+
+
+class MensajeContactoSerializer(serializers.ModelSerializer):
+    """Lectura de mensajes para el administrador (RF-06)."""
+    class Meta:
+        model = MensajeContacto
+        fields = ['id', 'nombre', 'correo', 'asunto', 'mensaje', 'leido', 'fecha_creacion']
+        read_only_fields = fields

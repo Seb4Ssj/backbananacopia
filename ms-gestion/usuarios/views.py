@@ -9,10 +9,12 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from usuarios.models import Usuario
+from usuarios.models import MensajeContacto, Usuario
 from usuarios.permissions import EsAdmin, obtener_perfil
 from usuarios.serializers import (
     ActivacionSerializer,
+    MensajeContactoCrearSerializer,
+    MensajeContactoSerializer,
     RegistroClienteSerializer,
     UsuarioCrearSerializer,
     UsuarioEditarSerializer,
@@ -309,3 +311,24 @@ def usuario_elimina(request, usuario_id):
             user.delete()
 
     return Response({'mensaje': 'Usuario eliminado definitivamente'}, status=status.HTTP_200_OK)
+
+
+
+# 10. CONTACTO (HU-07 / RF-05, RF-06)
+@extend_schema(request=MensajeContactoCrearSerializer, responses={201: OpenApiTypes.OBJECT})
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def contacto_enviar(request):
+    serializer = MensajeContactoCrearSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    serializer.save()
+    return Response({'mensaje': 'Mensaje enviado correctamente.'}, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(responses={200: MensajeContactoSerializer(many=True)})
+@api_view(['GET'])
+@permission_classes([EsAdmin])
+def admin_contacto_lista(request):
+    mensajes = MensajeContacto.objects.all().order_by('-fecha_creacion', '-id')
+    return Response(MensajeContactoSerializer(mensajes, many=True).data, status=status.HTTP_200_OK)

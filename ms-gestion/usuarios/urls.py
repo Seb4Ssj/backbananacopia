@@ -1,7 +1,9 @@
 from django.urls import path
 from usuarios.views import (
     auth_me,
+    admin_contacto_lista,
     auth_registro,
+    contacto_enviar,
     main_usuarios,
     usuario_activar,
     usuario_reenviar_activacion,
@@ -24,6 +26,8 @@ usuarios_urlpatterns = [
     path('usuarios/<int:usuario_id>/reenviar-activacion/', usuario_reenviar_activacion,
          name='usuario_reenviar_activacion'),
     path('usuarios/<int:usuario_id>/elimina/', usuario_elimina, name='usuario_elimina'),
+    path('contacto/', contacto_enviar, name='contacto_enviar'),
+    path('admin/contacto/', admin_contacto_lista, name='admin_contacto_lista'),
 ]
 
 urlpatterns = usuarios_urlpatterns
