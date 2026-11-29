@@ -12,5 +12,8 @@ urlpatterns = [
     # Rutas de carrito
     path('api/v1/', include('carrito.urls')),
 
+    # Rutas de pagos: /api/v1/pagos/...
+    path('api/v1/', include('pagos.urls')),
+
     # path('api/v1/comercio/', include('comercio.urls')), # O catalogo.urls
 ]
