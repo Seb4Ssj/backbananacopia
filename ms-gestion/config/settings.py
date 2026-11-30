@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     'drf_spectacular',
     # Apps locales
     'usuarios',
+    'contenidos',
 ]
 
 MIDDLEWARE = [
