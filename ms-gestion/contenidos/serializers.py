@@ -12,6 +12,7 @@ class InicioSerializer(serializers.Serializer):
     heroTitulo = serializers.CharField(min_length=1, max_length=80, trim_whitespace=True)
     heroTexto = serializers.CharField(min_length=1, max_length=300, trim_whitespace=True)
     bannerImagen = serializers.URLField(max_length=500)
+    logo_url = serializers.URLField(max_length=500, required=False, allow_blank=True, default='')
     ctaTexto = serializers.CharField(min_length=1, max_length=30, trim_whitespace=True)
     ctaEnlace = serializers.CharField(min_length=1, max_length=300, trim_whitespace=True)
     promoTexto = serializers.CharField(max_length=120, required=False, allow_blank=True, default='', trim_whitespace=True)

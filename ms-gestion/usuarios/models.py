@@ -76,3 +76,22 @@ class Usuario(models.Model):
         if not self.es_admin_activo:
             return False
         return not Usuario.admins_activos().exclude(pk=self.pk).exists()
+
+
+
+class MensajeContacto(models.Model):
+    """Mensaje enviado desde el formulario público de contacto (HU-07 / RF-05, RF-06)."""
+    nombre = models.CharField(max_length=100)
+    correo = models.EmailField()
+    asunto = models.CharField(max_length=150, blank=True, default='')
+    mensaje = models.TextField()
+    leido = models.BooleanField(default=False)
+    fecha_creacion = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = 'Mensaje de contacto'
+        verbose_name_plural = 'Mensajes de contacto'
+        ordering = ['-fecha_creacion']
+
+    def __str__(self):
+        return f"{self.nombre} <{self.correo}> - {self.fecha_creacion:%Y-%m-%d %H:%M}"
