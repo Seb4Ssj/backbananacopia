@@ -19,6 +19,12 @@ class CheckoutSerializer(serializers.Serializer):
     items = CheckoutItemSerializer(many=True, allow_empty=False)
 
 
+class CerrarOrdenSerializer(serializers.Serializer):
+    estado = serializers.ChoiceField(
+        choices=[Orden.Estado.PAGADA, Orden.Estado.CANCELADA],
+    )
+
+
 class DetalleOrdenSerializer(serializers.ModelSerializer):
     class Meta:
         model = DetalleOrden
