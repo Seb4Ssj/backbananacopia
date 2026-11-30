@@ -5,6 +5,7 @@ DEFAULTS_CONTENIDO = {
         'heroTitulo': 'Componentes tecnológicos para tus proyectos',
         'heroTexto': 'Microcontroladores, sensores y hardware para estudiantes, desarrolladores y entusiastas. Compra rápido y seguro.',
         'bannerImagen': 'https://placehold.co/1200x400/0a58ca/ffffff?text=UAtech',
+        'logo_url': 'https://i.postimg.cc/brrLQTrR/bbe4ce6e-6b6d-4a7e-ba0c-cca51828d847.webp',
         'ctaTexto': 'Ver catálogo',
         'ctaEnlace': '/catalogo',
         'promoTexto': 'Envíos a todo Chile · Soporte técnico incluido',
@@ -25,14 +26,15 @@ DEFAULTS_CONTENIDO = {
 
 
 class ConfiguracionTema(models.Model):
+    TEMA_DEFAULT = 'uatech-clasico'
     TEMAS = [
-        ('claro', 'Claro'),
-        ('oscuro', 'Oscuro'),
-        ('azul', 'Azul'),
-        ('verde', 'Verde'),
+        ('uatech-clasico', 'UAtech Clásico'),
+        ('circuito-nocturno', 'Circuito Nocturno'),
+        ('carbono-carmesi', 'Carbono & Carmesí'),
+        ('acero-cian', 'Acero & Cian'),
     ]
 
-    tema = models.CharField(max_length=20, choices=TEMAS, default='claro')
+    tema = models.CharField(max_length=20, choices=TEMAS, default=TEMA_DEFAULT)
     updated = models.DateTimeField(auto_now=True, verbose_name='Fecha Actualización')
 
     class Meta:
@@ -44,7 +46,11 @@ class ConfiguracionTema(models.Model):
 
     @classmethod
     def obtener_actual(cls):
-        obj, _ = cls.objects.get_or_create(pk=1, defaults={'tema': 'claro'})
+        obj, _ = cls.objects.get_or_create(pk=1, defaults={'tema': cls.TEMA_DEFAULT})
+        validos = {clave for clave, _ in cls.TEMAS}
+        if obj.tema not in validos:
+            obj.tema = cls.TEMA_DEFAULT
+            obj.save(update_fields=['tema', 'updated'])
         return obj
 
 
