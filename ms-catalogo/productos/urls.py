@@ -1,4 +1,5 @@
 from django.urls import path
+from productos.consolidacion import inventario_consolidar
 from productos.views import (
     admin_productos_detalle,
     admin_productos_estado,
@@ -20,4 +21,7 @@ urlpatterns = [
     path('admin/productos/<str:id>/', admin_productos_detalle, name='admin_productos_detalle'),
     path('admin/productos/<str:id>/estado/', admin_productos_estado, name='admin_productos_estado'),
     path('admin/productos/<str:id>/stock/', admin_productos_stock, name='admin_productos_stock'),
+
+    # Uso interno entre microservicios (HU-15)
+    path('inventario/consolidar/', inventario_consolidar, name='inventario_consolidar'),
 ]

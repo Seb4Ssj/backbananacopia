@@ -38,6 +38,19 @@ class PaymentService:
         # response['response_code'] == 0 indica transacción aprobada
         return response
 
+    @staticmethod
+    def validar_webpay(resp: dict, orden_id: str, monto_esperado: int):
+        """Valida la respuesta de Transbank contra la orden. Devuelve (ok, motivo)."""
+        if resp.get("status") != "AUTHORIZED":
+            return False, f"estado {resp.get('status')}"
+        if resp.get("response_code") != 0:
+            return False, f"codigo {resp.get('response_code')}"
+        if str(resp.get("buy_order")) != str(orden_id):
+            return False, "orden no coincide"
+        if int(resp.get("amount", -1)) != int(monto_esperado):
+            return False, "monto no coincide"
+        return True, ""
+
     # -------------------------------------------------------------
     # 2. MERCADO PAGO
     # -------------------------------------------------------------

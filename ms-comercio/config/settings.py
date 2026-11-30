@@ -19,12 +19,15 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    # Librerías de API
+    # Librerias de API
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
     'drf_spectacular',
-    # Apps locales (agrega aquí tu app de ordenes/pagos si la tienes creada)
+    # Apps locales
+    'carrito',
+    'pagos',
+    'comercio',
 ]
 
 MIDDLEWARE = [
@@ -59,7 +62,7 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # BASE DE DATOS: PostgreSQL / Neon - Esquema Comercio
-# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexión directa.
+# Se prioriza DATABASE_URL_UNPOOLED (directa) porque Django migrate y `-c search_path` requieren conexion directa.
 _db_url = os.getenv('DATABASE_URL_UNPOOLED') or os.getenv('DATABASE_URL')
 _schema_comercio = os.getenv('DB_SCHEMA_COMERCIO', 'esquema_comercio')
 
@@ -117,7 +120,7 @@ CORS_ALLOW_ALL_ORIGINS = True
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+'rest_framework_simplejwt.authentication.JWTStatelessUserAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticatedOrReadOnly',
@@ -137,8 +140,24 @@ SIMPLE_JWT = {
 # SPECTACULAR / SWAGGER
 SPECTACULAR_SETTINGS = {
     'TITLE': 'BananaScript API - ms-comercio',
-    'DESCRIPTION': 'Microservicio de Carrito, Órdenes y Pasarelas de Pago (Webpay, MP, Transferencia).',
+    'DESCRIPTION': 'Microservicio de Carrito, Ordenes y Pasarelas de Pago (Webpay, MP, Transferencia).',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
 }
+
+# PAGOS (HU-13, HU-14, HU-15)
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
+ADMIN_EMAIL = os.getenv('ADMIN_EMAIL', 'admin@bananascript.cl')
+# URL de ms-catalogo: la usan pagos (consolidar) y comercio (reservas)
+CATALOGO_URL = os.getenv('CATALOGO_URL', 'http://localhost:8002')
+SERVICE_TOKEN = os.getenv('SERVICE_TOKEN', '')  # autenticacion entre microservicios
+
+# CORREO: en desarrollo el correo se imprime en la terminal (backend de consola)
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True') == 'True'
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@bananascript.cl')
