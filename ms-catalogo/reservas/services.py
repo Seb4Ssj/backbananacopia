@@ -24,10 +24,14 @@ CAMPO_BLOQUEO_RESERVA = "bloqueo_reserva"
 DURACION_BLOQUEO = timedelta(minutes=5)
 
 
-def _mongo_id(producto_id):
+def filtro_producto(producto_id):
+    identificadores = [
+        {"sku": producto_id},
+        {"_id": producto_id},
+    ]
     if ObjectId.is_valid(producto_id):
-        return ObjectId(producto_id)
-    return producto_id
+        identificadores.append({"_id": ObjectId(producto_id)})
+    return {"$or": identificadores}
 
 
 def _cantidades_por_producto(items):
@@ -40,7 +44,7 @@ def _cantidades_por_producto(items):
 
 def _ajustar_stock_reservado(database, cantidades, factor):
     for producto_id, cantidad in cantidades.items():
-        filtro = {"_id": _mongo_id(producto_id)}
+        filtro = filtro_producto(producto_id)
         if factor < 0:
             filtro["$expr"] = {
                 "$gte": [
@@ -78,15 +82,22 @@ def crear_reserva_stock(orden_id, items):
     cantidades_aplicadas = {}
     try:
         for producto_id in sorted(cantidades_por_producto, key=str):
-            producto_id_mongo = _mongo_id(producto_id)
             ahora_bloqueo = datetime.now(timezone.utc)
             producto_bloqueado = database.productos.find_one_and_update(
                 {
-                    "_id": producto_id_mongo,
-                    "activo": True,
-                    "$or": [
-                        {f"{CAMPO_BLOQUEO_RESERVA}.expira_en": {"$lte": ahora_bloqueo}},
-                        {CAMPO_BLOQUEO_RESERVA: {"$exists": False}},
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {
+                            "activo": True,
+                            "$or": [
+                                {
+                                    f"{CAMPO_BLOQUEO_RESERVA}.expira_en": {
+                                        "$lte": ahora_bloqueo
+                                    }
+                                },
+                                {CAMPO_BLOQUEO_RESERVA: {"$exists": False}},
+                            ],
+                        },
                     ],
                 },
                 {
@@ -98,20 +109,24 @@ def crear_reserva_stock(orden_id, items):
                     }
                 },
                 return_document=ReturnDocument.AFTER,
-                projection={"stock.fisico": 1, "stock.reservado": 1},
+                projection={"_id": 1, "stock.fisico": 1, "stock.reservado": 1},
             )
             if producto_bloqueado is None:
                 raise ReservaConcurrenteError(
                     f"Producto no disponible o en proceso de reserva: {producto_id}"
                 )
-            productos_bloqueados.append(producto_id_mongo)
+            productos_bloqueados.append(producto_bloqueado["_id"])
 
         for producto_id, cantidad in cantidades_por_producto.items():
             producto = database.productos.find_one(
                 {
-                    "_id": _mongo_id(producto_id),
-                    "activo": True,
-                    f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {
+                            "activo": True,
+                            f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
+                        },
+                    ],
                 },
                 {"stock.fisico": 1, "stock.reservado": 1},
             )
@@ -136,20 +151,24 @@ def crear_reserva_stock(orden_id, items):
         for producto_id, cantidad in cantidades_por_producto.items():
             resultado = database.productos.update_one(
                 {
-                    "_id": _mongo_id(producto_id),
-                    "activo": True,
-                    f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
-                    "$expr": {
-                        "$gte": [
-                            {
-                                "$subtract": [
-                                    "$stock.fisico",
-                                    {"$ifNull": ["$stock.reservado", 0]},
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {
+                            "activo": True,
+                            f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
+                            "$expr": {
+                                "$gte": [
+                                    {
+                                        "$subtract": [
+                                            "$stock.fisico",
+                                            {"$ifNull": ["$stock.reservado", 0]},
+                                        ]
+                                    },
+                                    cantidad,
                                 ]
                             },
-                            cantidad,
-                        ]
-                    },
+                        },
+                    ]
                 },
                 {"$inc": {"stock.reservado": cantidad}},
             )
@@ -223,14 +242,21 @@ def consolidar_reserva_stock(orden_id):
 
     try:
         for producto_id in sorted(cantidades_por_producto, key=str):
-            producto_id_mongo = _mongo_id(producto_id)
             ahora_bloqueo = datetime.now(timezone.utc)
             producto_bloqueado = database.productos.find_one_and_update(
                 {
-                    "_id": producto_id_mongo,
-                    "$or": [
-                        {f"{CAMPO_BLOQUEO_RESERVA}.expira_en": {"$lte": ahora_bloqueo}},
-                        {CAMPO_BLOQUEO_RESERVA: {"$exists": False}},
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {
+                            "$or": [
+                                {
+                                    f"{CAMPO_BLOQUEO_RESERVA}.expira_en": {
+                                        "$lte": ahora_bloqueo
+                                    }
+                                },
+                                {CAMPO_BLOQUEO_RESERVA: {"$exists": False}},
+                            ],
+                        },
                     ],
                 },
                 {
@@ -248,29 +274,33 @@ def consolidar_reserva_stock(orden_id):
                 raise ReservaConcurrenteError(
                     f"Producto en proceso de actualización: {producto_id}"
                 )
-            productos_bloqueados.append(producto_id_mongo)
+            productos_bloqueados.append(producto_bloqueado["_id"])
 
         for producto_id, cantidad in cantidades_por_producto.items():
             resultado = database.productos.update_one(
                 {
-                    "_id": _mongo_id(producto_id),
-                    f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
-                    "$expr": {
-                        "$and": [
-                            {
-                                "$gte": [
-                                    {"$ifNull": ["$stock.fisico", 0]},
-                                    cantidad,
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {
+                            f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
+                            "$expr": {
+                                "$and": [
+                                    {
+                                        "$gte": [
+                                            {"$ifNull": ["$stock.fisico", 0]},
+                                            cantidad,
+                                        ]
+                                    },
+                                    {
+                                        "$gte": [
+                                            {"$ifNull": ["$stock.reservado", 0]},
+                                            cantidad,
+                                        ]
+                                    },
                                 ]
                             },
-                            {
-                                "$gte": [
-                                    {"$ifNull": ["$stock.reservado", 0]},
-                                    cantidad,
-                                ]
-                            },
-                        ]
-                    },
+                        },
+                    ]
                 },
                 {
                     "$inc": {
@@ -297,8 +327,10 @@ def consolidar_reserva_stock(orden_id):
         for producto_id, cantidad in cantidades_aplicadas.items():
             resultado = database.productos.update_one(
                 {
-                    "_id": _mongo_id(producto_id),
-                    f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo,
+                    "$and": [
+                        filtro_producto(producto_id),
+                        {f"{CAMPO_BLOQUEO_RESERVA}.token": token_bloqueo},
+                    ],
                 },
                 {
                     "$inc": {
