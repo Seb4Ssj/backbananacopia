@@ -9,13 +9,22 @@ class PaymentService:
     # 1. WEBPAY PLUS
     # -------------------------------------------------------------
     @staticmethod
+    def _webpay_tx():
+        return Transaction.build_for_integration(
+            os.getenv("TRANSBANK_COMMERCE_CODE", "597055555532"),
+            os.getenv(
+                "TRANSBANK_API_KEY",
+                "579B532A7440BB0C9079DED94D31EA1615BACEB56610332264630D42D0A36B1C",
+            ),
+        )
+
+    @staticmethod
     def iniciar_webpay(orden_id: str, sesion_id: str, monto_clp: int):
         """Inicia transacción en Sandbox de Transbank (CLP)."""
-        tx = Transaction()
-        tx.configure_for_testing()
+        tx = PaymentService._webpay_tx()
         return_url = os.getenv(
             "TRANSBANK_RETURN_URL",
-            "http://localhost:5173/checkout/transbank/retorno"
+            "http://127.0.0.1:8002/api/v1/pagos/webpay/retorno/"
         )
         response = tx.create(
             buy_order=str(orden_id),
@@ -32,8 +41,7 @@ class PaymentService:
     @staticmethod
     def confirmar_webpay(token_ws: str):
         """Confirma la transacción con el token de retorno."""
-        tx = Transaction()
-        tx.configure_for_testing()
+        tx = PaymentService._webpay_tx()
         response = tx.commit(token=token_ws)
         # response['response_code'] == 0 indica transacción aprobada
         return response

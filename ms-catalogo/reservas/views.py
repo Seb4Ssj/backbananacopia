@@ -2,11 +2,13 @@ import logging
 from datetime import datetime, timezone
 
 from pymongo.errors import PyMongoError
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
 
 from config.mongo import get_mongo_database
+from productos.consolidacion import EsServicioInterno
 from reservas.serializers import CrearReservaSerializer
 from reservas.services import (
     ReservaDuplicadaError,
@@ -21,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 @api_view(["GET"])
+@permission_classes([AllowAny])
 def reservas_estado(request):
     try:
         database = get_mongo_database()
@@ -46,6 +49,8 @@ def reservas_estado(request):
 
 
 @api_view(["POST"])
+@authentication_classes([])
+@permission_classes([EsServicioInterno])
 def crear_reserva(request):
     serializer = CrearReservaSerializer(data=request.data)
     if not serializer.is_valid():
@@ -87,6 +92,8 @@ def crear_reserva(request):
 
 
 @api_view(["POST"])
+@authentication_classes([])
+@permission_classes([EsServicioInterno])
 def liberar_reserva(request):
     data = request.data
     orden_id = data.get("orden_id") if isinstance(data, dict) else None
@@ -118,6 +125,8 @@ def liberar_reserva(request):
 
 
 @api_view(["POST"])
+@authentication_classes([])
+@permission_classes([EsServicioInterno])
 def consolidar_reserva(request):
     data = request.data
     orden_id = data.get("orden_id") if isinstance(data, dict) else None

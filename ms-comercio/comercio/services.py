@@ -87,7 +87,10 @@ def iniciar_checkout(usuario_id, items):
     request = Request(
         reserva_url,
         data=json.dumps(reserva_payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Service-Token": getattr(settings, "SERVICE_TOKEN", ""),
+        },
         method="POST",
     )
 
@@ -136,7 +139,10 @@ def _cerrar_reserva_catalogo(orden_id, nuevo_estado):
     request = Request(
         reserva_url,
         data=json.dumps({"orden_id": str(orden_id)}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "X-Service-Token": getattr(settings, "SERVICE_TOKEN", ""),
+        },
         method="POST",
     )
 
