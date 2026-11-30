@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from usuarios.models import Usuario
+from usuarios.models import MensajeContacto, Usuario
 
 User = get_user_model()
 PASSWORD = 'ClaveSegura#2026'
@@ -462,3 +462,93 @@ class ImportacionCsvTests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data['creados'], 0)
         self.assertEqual(res.data['errores'], 1)
+
+
+
+class ContactoTests(APITestCase):
+    """HU-07 / RF-05 y RF-06"""
+
+    def setUp(self):
+        self.admin = crear_usuario('admin@test.cl', rol=Usuario.ROL_ADMIN)
+        self.cliente = crear_usuario('cliente@test.cl', rol=Usuario.ROL_CLIENTE)
+        self.url_publica = reverse('contacto_enviar')
+        self.url_admin = reverse('admin_contacto_lista')
+
+    def test_envio_publico_valido_crea_mensaje(self):
+        res = self.client.post(self.url_publica, {
+            'nombre': 'Camila Rojas',
+            'correo': 'camila@test.cl',
+            'asunto': 'Consulta de stock',
+            'mensaje': 'Hola, quisiera saber si tienen stock del ESP32.',
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(MensajeContacto.objects.count(), 1)
+        m = MensajeContacto.objects.first()
+        self.assertEqual(m.nombre, 'Camila Rojas')
+        self.assertEqual(m.correo, 'camila@test.cl')
+        self.assertEqual(m.asunto, 'Consulta de stock')
+        self.assertFalse(m.leido)
+
+    def test_envio_publico_acepta_alias_contenido_y_no_permite_forzar_leido(self):
+        res = self.client.post(self.url_publica, {
+            'nombre': 'Luis Soto',
+            'correo': 'luis@test.cl',
+            'contenido': 'Mensaje enviado usando el alias contenido del front.',
+            'leido': True,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        m = MensajeContacto.objects.get(correo='luis@test.cl')
+        self.assertEqual(m.mensaje, 'Mensaje enviado usando el alias contenido del front.')
+        self.assertFalse(m.leido)
+
+    def test_validaciones_rechazan_datos_invalidos_sin_crear_registro(self):
+        res = self.client.post(self.url_publica, {
+            'nombre': 'A',
+            'correo': 'correo-invalido',
+            'mensaje': 'muy corto',
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('nombre', res.data)
+        self.assertIn('correo', res.data)
+        self.assertIn('mensaje', res.data)
+        self.assertEqual(MensajeContacto.objects.count(), 0)
+
+    def test_validaciones_rechazan_mensaje_vacio_y_limites_maximos(self):
+        res_vacio = self.client.post(self.url_publica, {
+            'nombre': 'Ana Pérez',
+            'correo': 'ana@test.cl',
+        }, format='json')
+        self.assertEqual(res_vacio.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('mensaje', res_vacio.data)
+
+        res_largo = self.client.post(self.url_publica, {
+            'nombre': 'N' * 101,
+            'correo': 'ana@test.cl',
+            'mensaje': 'x' * 2001,
+        }, format='json')
+        self.assertEqual(res_largo.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('nombre', res_largo.data)
+        self.assertIn('mensaje', res_largo.data)
+        self.assertEqual(MensajeContacto.objects.count(), 0)
+
+    def test_admin_contacto_rechaza_anonimo_y_cliente(self):
+        self.assertEqual(self.client.get(self.url_admin).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(self.cliente.user)
+        self.assertEqual(self.client.get(self.url_admin).status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_admin_lista_mensajes_del_mas_reciente_al_mas_antiguo(self):
+        m1 = MensajeContacto.objects.create(
+            nombre='Primero', correo='uno@test.cl', mensaje='Primer mensaje enviado para prueba.'
+        )
+        m2 = MensajeContacto.objects.create(
+            nombre='Segundo', correo='dos@test.cl', asunto='Soporte', mensaje='Segundo mensaje enviado para prueba.'
+        )
+        self.client.force_authenticate(self.admin.user)
+        res = self.client.get(self.url_admin)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in res.data], [m2.id, m1.id])
+        self.assertEqual(res.data[0]['nombre'], 'Segundo')
+        self.assertEqual(res.data[0]['asunto'], 'Soporte')
+        self.assertIn('fecha_creacion', res.data[0])
+        self.assertIn('leido', res.data[0])
