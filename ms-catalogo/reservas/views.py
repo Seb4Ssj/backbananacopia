@@ -13,6 +13,7 @@ from reservas.services import (
     ReservaConcurrenteError,
     StockInsuficienteError,
     crear_reserva_stock,
+    consolidar_reserva_stock,
     liberar_reserva_stock,
 )
 
@@ -112,5 +113,41 @@ def liberar_reserva(request):
 
     return Response(
         {"orden_id": orden_id.strip(), "estado": "LIBERADA"},
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(["POST"])
+def consolidar_reserva(request):
+    data = request.data
+    orden_id = data.get("orden_id") if isinstance(data, dict) else None
+    if not isinstance(orden_id, str) or not orden_id.strip():
+        return Response(
+            {"error": "orden_id es obligatorio y debe ser texto no vacío."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    try:
+        consolidada = consolidar_reserva_stock(orden_id.strip())
+    except StockInsuficienteError as error:
+        return Response(
+            {"error": str(error)},
+            status=status.HTTP_409_CONFLICT,
+        )
+    except PyMongoError:
+        logger.exception("No se pudo consolidar la reserva en MongoDB.")
+        return Response(
+            {"error": "No se pudo completar la consolidación por un error de MongoDB."},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+
+    if not consolidada:
+        return Response(
+            {"error": "No existe una reserva activa para esa orden."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    return Response(
+        {"orden_id": orden_id.strip(), "estado": "CONSOLIDADA"},
         status=status.HTTP_200_OK,
     )
