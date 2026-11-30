@@ -17,6 +17,9 @@ class StockFisicoInsuficienteError(Exception):
     pass
 
 
+ESTADOS_YA_CONSOLIDADA = ('CONSUMIDA', 'CONSOLIDADA')
+
+
 def _filtro_producto(identificador):
     """El producto puede identificarse por SKU (campo sku o _id de texto) o por ObjectId."""
     opciones = [{'sku': identificador}, {'_id': identificador}]
@@ -26,9 +29,12 @@ def _filtro_producto(identificador):
 
 
 def consolidar_orden(orden_id):
-    """Consume la reserva de la orden y descuenta stock.fisico. Idempotente.
+    """Consume la reserva de la orden y descuenta stock.fisico y stock.reservado.
 
-    Devuelve {'estado': 'CONSUMIDA', 'ya_consolidada': bool}.
+    Idempotente: si la reserva ya fue consolidada responde ya_consolidada=True
+    sin volver a descontar.
+
+    Devuelve {'estado': 'CONSUMIDA' | 'CONSOLIDADA', 'ya_consolidada': bool}.
     """
     db = get_mongo_database()
     orden_id = str(orden_id)
@@ -37,8 +43,8 @@ def consolidar_orden(orden_id):
     reserva = db.reservas_stock.find_one({'orden_id': orden_id})
     if reserva is None:
         raise ReservaNoEncontradaError(f'No hay reserva para la orden {orden_id}.')
-    if reserva['estado'] == 'CONSUMIDA':
-        return {'estado': 'CONSUMIDA', 'ya_consolidada': True}
+    if reserva['estado'] in ESTADOS_YA_CONSOLIDADA:
+        return {'estado': reserva['estado'], 'ya_consolidada': True}
 
     with db.client.start_session() as sesion:
         with sesion.start_transaction():
@@ -49,8 +55,8 @@ def consolidar_orden(orden_id):
                 session=sesion)
             if res.modified_count != 1:
                 actual = db.reservas_stock.find_one({'orden_id': orden_id}, session=sesion)
-                if actual and actual['estado'] == 'CONSUMIDA':
-                    return {'estado': 'CONSUMIDA', 'ya_consolidada': True}
+                if actual and actual['estado'] in ESTADOS_YA_CONSOLIDADA:
+                    return {'estado': actual['estado'], 'ya_consolidada': True}
                 raise ReservaNoVigenteError(
                     f'La reserva de la orden {orden_id} vencio o fue liberada.')
 
@@ -58,11 +64,15 @@ def consolidar_orden(orden_id):
                 cantidad = int(item['cantidad'])
                 filtro = _filtro_producto(item['producto_id'])
                 filtro['stock.fisico'] = {'$gte': cantidad}
+                filtro['stock.reservado'] = {'$gte': cantidad}
                 desc = db.productos.update_one(
-                    filtro, {'$inc': {'stock.fisico': -cantidad}}, session=sesion)
+                    filtro,
+                    {'$inc': {'stock.fisico': -cantidad, 'stock.reservado': -cantidad}},
+                    session=sesion)
                 if desc.modified_count != 1:
                     # Al lanzar, la transaccion se revierte completa.
                     raise StockFisicoInsuficienteError(
-                        f'Stock fisico insuficiente o producto inexistente: {item["producto_id"]}')
+                        'Stock fisico/reservado insuficiente o producto inexistente: '
+                        f'{item["producto_id"]}')
 
     return {'estado': 'CONSUMIDA', 'ya_consolidada': False}
