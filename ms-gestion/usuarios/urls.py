@@ -2,6 +2,7 @@ from django.urls import path
 from usuarios.views import (
     auth_me,
     admin_contacto_lista,
+    admin_usuarios_importar_csv,
     auth_registro,
     contacto_enviar,
     main_usuarios,
@@ -28,6 +29,7 @@ usuarios_urlpatterns = [
     path('usuarios/<int:usuario_id>/elimina/', usuario_elimina, name='usuario_elimina'),
     path('contacto/', contacto_enviar, name='contacto_enviar'),
     path('admin/contacto/', admin_contacto_lista, name='admin_contacto_lista'),
+    path('admin/usuarios/importar-csv/', admin_usuarios_importar_csv, name='admin_usuarios_importar_csv'),
 ]
 
 urlpatterns = usuarios_urlpatterns

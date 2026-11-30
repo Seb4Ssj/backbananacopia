@@ -1,7 +1,10 @@
+import json
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core import mail
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -270,3 +273,192 @@ class EdicionYBloqueoTests(APITestCase):
     def test_usuario_inexistente(self):
         res = self.client.post(reverse('usuario_bloquea', args=[9999]))
         self.assertEqual(res.status_code, status.HTTP_404_NOT_FOUND)
+
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ImportacionCsvTests(APITestCase):
+    """HU-05 / RF-12"""
+
+    CABECERA = 'nombre,apellido,email,rol\n'
+
+    def setUp(self):
+        self.admin = crear_usuario('admin@test.cl', rol=Usuario.ROL_ADMIN)
+        self.client.force_authenticate(self.admin.user)
+        self.url = reverse('admin_usuarios_importar_csv')
+
+    def _archivo(self, contenido, nombre='usuarios.csv'):
+        datos = contenido if isinstance(contenido, bytes) else contenido.encode('utf-8')
+        return SimpleUploadedFile(nombre, datos, content_type='text/csv')
+
+    def _post(self, contenido, campo='archivo'):
+        return self.client.post(self.url, {campo: self._archivo(contenido)}, format='multipart')
+
+    # ---- Acceso ----
+    def test_anonimo_recibe_401(self):
+        self.client.force_authenticate(None)
+        res = self._post(self.CABECERA + 'Ana,Pérez,ana@test.cl,CLIENTE\n')
+        self.assertEqual(res.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_no_admin_recibe_403(self):
+        cliente = crear_usuario('cliente@test.cl')
+        self.client.force_authenticate(cliente.user)
+        res = self._post(self.CABECERA + 'Ana,Pérez,ana@test.cl,CLIENTE\n')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(Usuario.objects.filter(email='ana@test.cl').exists())
+
+    # ---- Archivo inválido ----
+    def test_sin_archivo(self):
+        res = self.client.post(self.url, {}, format='multipart')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_archivo_vacio(self):
+        self.assertEqual(self._post(b'').status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_solo_cabecera(self):
+        res = self._post(self.CABECERA)
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('filas de datos', res.data['error'])
+
+    def test_no_utf8(self):
+        contenido = (self.CABECERA + 'José,Pérez,jose@test.cl,CLIENTE\n').encode('latin-1')
+        res = self._post(contenido)
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('UTF-8', res.data['error'])
+
+    def test_faltan_columnas_requeridas(self):
+        res = self._post('nombre,email\nAna,ana@test.cl\n')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('apellido', res.data['error'])
+
+    def test_archivo_mayor_a_1mb(self):
+        res = self._post(b'a' * (1024 * 1024 + 1))
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('1 MB', res.data['error'])
+
+    # ---- Límite de filas ----
+    def test_mas_de_200_filas(self):
+        filas = ''.join(f'N{i},A{i},u{i}@test.cl,CLIENTE\n' for i in range(201))
+        res = self._post(self.CABECERA + filas)
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('200', res.data['error'])
+        self.assertFalse(Usuario.objects.filter(email__startswith='u0@').exists())
+        self.assertEqual(Usuario.objects.count(), 1)  # solo el admin
+
+    def test_exactamente_200_filas(self):
+        filas = ''.join(f'N{i},A{i},u{i}@test.cl,CLIENTE\n' for i in range(200))
+        res = self._post(self.CABECERA + filas)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['creados'], 200)
+        self.assertEqual(res.data['errores'], 0)
+
+    # ---- Importación mixta ----
+    def test_importacion_mixta(self):
+        crear_usuario('existente@test.cl')
+        User.objects.create_user('huerfano@test.cl', 'huerfano@test.cl', PASSWORD)
+        contenido = (
+            self.CABECERA
+            + 'Ana,Pérez,ANA@test.cl,client\n'          # rol 'CLIENT' (inválido): error, no se crea
+            + 'Luis,Soto,luis@test.cl,\n'                # válida, rol vacío -> CLIENTE
+            + 'Eva,Mora,eva@test.cl,ADMIN\n'             # válida, ADMIN
+            + 'Mal,Correo,no-es-email,CLIENTE\n'         # email inválido
+            + 'Rol,Malo,rolmalo@test.cl,SUPERJEFE\n'     # rol inválido
+            + 'Dup,Archivo,luis@test.cl,CLIENTE\n'       # duplicada dentro del archivo
+            + 'Dup,Base,existente@test.cl,CLIENTE\n'     # duplicada contra la BD
+            + 'Hue,Rfano,huerfano@test.cl,CLIENTE\n'     # cuenta auth huérfana
+            + ',,,\n'                                    # fila vacía: se omite
+        )
+        res = self._post(contenido)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['total_filas'], 8)
+        self.assertEqual(res.data['creados'], 2)  # luis, eva
+        self.assertEqual(res.data['errores'], 6)
+
+        por_email = {}
+        for r in res.data['resultados']:
+            por_email.setdefault(r['email'], []).append(r)
+        self.assertEqual([r['estado'] for r in por_email['luis@test.cl']], ['creado', 'error'])
+        self.assertEqual(por_email['eva@test.cl'][0]['estado'], 'creado')
+        self.assertIn('email', por_email['no-es-email'][0]['errores'])
+        self.assertIn('rol', por_email['rolmalo@test.cl'][0]['errores'])
+        self.assertEqual(por_email['existente@test.cl'][0]['estado'], 'error')
+        self.assertEqual(por_email['huerfano@test.cl'][0]['estado'], 'error')
+        # "ana" con rol 'client' normalizado a 'CLIENT' es inválido
+        self.assertEqual(por_email['ana@test.cl'][0]['estado'], 'error')
+
+        # numeración: línea del CSV (cabecera = 1)
+        self.assertEqual(res.data['resultados'][0]['fila'], 2)
+
+        # solo se crearon los válidos
+        self.assertEqual(Usuario.objects.filter(email__in=['luis@test.cl', 'eva@test.cl']).count(), 2)
+        self.assertFalse(Usuario.objects.filter(email='ana@test.cl').exists())
+        self.assertEqual(Usuario.objects.get(email='luis@test.cl').rol, Usuario.ROL_CLIENTE)
+        self.assertEqual(Usuario.objects.get(email='eva@test.cl').rol, Usuario.ROL_ADMIN)
+
+    def test_usuarios_creados_pendientes_con_token_de_24h(self):
+        res = self._post(self.CABECERA + 'Ana,Pérez,ana@test.cl,CLIENTE\n')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        fila = res.data['resultados'][0]
+        self.assertEqual(fila['estado'], 'creado')
+        self.assertIsNone(fila['advertencia'])
+
+        usuario = Usuario.objects.get(email='ana@test.cl')
+        self.assertEqual(usuario.state, Usuario.STATE_PENDIENTE)
+        self.assertFalse(usuario.user.is_active)
+        self.assertFalse(usuario.user.has_usable_password())
+        restante = usuario.activation_expires - timezone.now()
+        self.assertTrue(timedelta(hours=23, minutes=59) < restante <= timedelta(hours=24))
+
+        # el enlace devuelto contiene el token en claro; en BD solo está el hash
+        self.assertIn('/activar-cuenta?token=', fila['enlace_activacion'])
+        token = fila['enlace_activacion'].split('token=')[1]
+        self.assertNotEqual(usuario.activation_token_hash, token)
+        self.assertEqual(usuario.activation_token_hash, Usuario.hash_token(token))
+        self.assertEqual(len(mail.outbox), 1)
+
+        # el enlace permite activar la cuenta
+        self.client.force_authenticate(None)
+        act = self.client.post(reverse('usuario_activar'),
+                               {'token': token, 'password': PASSWORD, 'password_confirm': PASSWORD},
+                               format='json')
+        self.assertEqual(act.status_code, status.HTTP_200_OK)
+
+    def test_respuesta_no_expone_contrasenas(self):
+        res = self._post(self.CABECERA + 'Ana,Pérez,ana@test.cl,CLIENTE\nMal,X,mal,CLIENTE\n')
+        cuerpo = json.dumps(res.data).lower()
+        self.assertNotIn('password', cuerpo)
+        self.assertNotIn('contraseña', cuerpo)
+        self.assertNotIn(PASSWORD.lower(), cuerpo)
+
+    # ---- Correo fallido ----
+    def test_fallo_de_correo_no_detiene_el_lote(self):
+        contenido = (self.CABECERA + 'Ana,Pérez,ana@test.cl,CLIENTE\nLuis,Soto,luis@test.cl,CLIENTE\n')
+        with patch('usuarios.views.enviar_correo_activacion', side_effect=Exception('smtp caido')):
+            res = self._post(contenido)
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['creados'], 2)
+        for fila in res.data['resultados']:
+            self.assertEqual(fila['estado'], 'creado')
+            self.assertIn('correo', fila['advertencia'])
+            self.assertIn('token=', fila['enlace_activacion'])
+        self.assertNotIn('smtp caido', json.dumps(res.data))
+        self.assertEqual(Usuario.objects.filter(state=Usuario.STATE_PENDIENTE).count(), 2)
+
+    # ---- Formatos ----
+    def test_alias_file_bom_mayusculas_y_punto_y_coma(self):
+        contenido = '\ufeffNombre;APELLIDO;Email\nAna;Pérez;ana@test.cl\n'
+        res = self._post(contenido, campo='file')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['creados'], 1)
+        self.assertEqual(Usuario.objects.get(email='ana@test.cl').rol, Usuario.ROL_CLIENTE)
+
+    def test_sin_columna_rol_usa_cliente(self):
+        res = self._post('nombre,apellido,email\nAna,Pérez,ana@test.cl\n')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Usuario.objects.get(email='ana@test.cl').rol, Usuario.ROL_CLIENTE)
+
+    def test_todas_las_filas_con_error_devuelve_200(self):
+        res = self._post(self.CABECERA + 'Mal,Correo,no-es-email,CLIENTE\n')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['creados'], 0)
+        self.assertEqual(res.data['errores'], 1)
