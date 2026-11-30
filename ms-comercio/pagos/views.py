@@ -24,7 +24,7 @@ class Conflicto(APIException):
 
 
 class IniciarPagoView(APIView):
-    """POST /api/v1/pagos/iniciar/  {orden_id}  ->  {url, token}  (HU-13)"""
+    """POST /api/v1/pagos/iniciar/  {orden_id, cliente_email}  ->  {url, token}  (HU-13)"""
 
     permission_classes = [IsAuthenticated]
 
@@ -38,7 +38,7 @@ class IniciarPagoView(APIView):
             raise ValidationError({'moneda': 'Webpay Plus solo opera en CLP.'})
 
         r = PaymentService.iniciar_webpay(orden['id'], str(request.user.id), orden['total'])
-        email = getattr(request.user, 'email', '') or ''
+        email = (request.data.get('cliente_email') or getattr(request.user, 'email', '') or '').strip()
         Pago.objects.update_or_create(
             orden_id=str(orden['id']),
             defaults={'token': r['token'], 'monto': orden['total'], 'moneda': 'CLP',
