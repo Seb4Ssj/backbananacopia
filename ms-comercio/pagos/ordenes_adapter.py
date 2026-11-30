@@ -11,7 +11,7 @@ import copy
 import os
 from decimal import ROUND_HALF_UP, Decimal
 
-SIMULADO = os.getenv('ORDENES_SIMULADAS', '1') == '1'
+SIMULADO = os.getenv('ORDENES_SIMULADAS', '0') == '1'
 
 # 2 x Microcontrolador ESP32 (6500 c/u) = 13000 CLP
 _ORDENES_SIM = {
