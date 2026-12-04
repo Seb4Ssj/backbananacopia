@@ -1,3 +1,5 @@
+import csv
+import io
 import logging
 
 from django.contrib.auth import get_user_model
@@ -9,16 +11,18 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from usuarios.models import Usuario
+from usuarios.models import MensajeContacto, Usuario
 from usuarios.permissions import EsAdmin, obtener_perfil
 from usuarios.serializers import (
     ActivacionSerializer,
+    MensajeContactoCrearSerializer,
+    MensajeContactoSerializer,
     RegistroClienteSerializer,
     UsuarioCrearSerializer,
     UsuarioEditarSerializer,
     UsuarioSerializer,
 )
-from usuarios.services import enviar_correo_activacion
+from usuarios.services import construir_enlace_activacion, enviar_correo_activacion
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -309,3 +313,167 @@ def usuario_elimina(request, usuario_id):
             user.delete()
 
     return Response({'mensaje': 'Usuario eliminado definitivamente'}, status=status.HTTP_200_OK)
+
+
+
+# 10. CONTACTO (HU-07 / RF-05, RF-06)
+@extend_schema(request=MensajeContactoCrearSerializer, responses={201: OpenApiTypes.OBJECT})
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def contacto_enviar(request):
+    serializer = MensajeContactoCrearSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    serializer.save()
+    return Response({'mensaje': 'Mensaje enviado correctamente.'}, status=status.HTTP_201_CREATED)
+
+
+@extend_schema(responses={200: MensajeContactoSerializer(many=True)})
+@api_view(['GET'])
+@permission_classes([EsAdmin])
+def admin_contacto_lista(request):
+    mensajes = MensajeContacto.objects.all().order_by('-fecha_creacion', '-id')
+    return Response(MensajeContactoSerializer(mensajes, many=True).data, status=status.HTTP_200_OK)
+
+
+
+# 11. IMPORTACIÓN MASIVA DE USUARIOS DESDE CSV (HU-05 / RF-12)
+IMPORTAR_MAX_FILAS = 200
+IMPORTAR_MAX_BYTES = 1024 * 1024  # 1 MB
+IMPORTAR_COLUMNAS_REQUERIDAS = ('nombre', 'apellido', 'email')
+
+
+def _leer_filas_csv(archivo):
+    """
+    Lee y valida el CSV. Devuelve (filas, error), donde filas es una lista de
+    (numero_de_linea_en_el_csv, dict_normalizado) y error es un mensaje o None.
+    """
+    if archivo.size == 0:
+        return None, 'El archivo CSV está vacío.'
+    if archivo.size > IMPORTAR_MAX_BYTES:
+        return None, 'El archivo CSV no puede superar 1 MB.'
+
+    try:
+        texto = archivo.read().decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return None, 'El archivo debe estar codificado en UTF-8.'
+
+    if not texto.strip():
+        return None, 'El archivo CSV está vacío.'
+
+    # Excel en configuración regional de Chile exporta con ';'
+    cabecera = texto.splitlines()[0]
+    delimitador = ';' if cabecera.count(';') > cabecera.count(',') else ','
+
+    lector = csv.DictReader(io.StringIO(texto), delimiter=delimitador)
+    lector.fieldnames = [(h or '').strip().lower() for h in (lector.fieldnames or [])]
+
+    faltantes = [c for c in IMPORTAR_COLUMNAS_REQUERIDAS if c not in lector.fieldnames]
+    if faltantes:
+        return None, f"Faltan columnas requeridas en el CSV: {', '.join(faltantes)}."
+
+    filas = []
+    for registro in lector:
+        valores = {k: (v or '').strip() for k, v in registro.items() if k}
+        if not any(valores.values()):
+            continue
+        filas.append((lector.line_num, valores))
+
+    if not filas:
+        return None, 'El archivo CSV no contiene filas de datos.'
+    if len(filas) > IMPORTAR_MAX_FILAS:
+        return None, f'El archivo supera el límite de {IMPORTAR_MAX_FILAS} filas de datos.'
+    return filas, None
+
+
+def _importar_fila(numero, valores):
+    """
+    Crea un usuario Pendiente a partir de una fila. A diferencia del alta individual,
+    si el correo falla el usuario se conserva y se informa una advertencia: no se
+    detiene el lote. Nunca se manejan contraseñas.
+    """
+    email = valores.get('email', '').lower()
+    resultado = {'fila': numero, 'email': email}
+
+    serializer = UsuarioCrearSerializer(data={
+        'nombre': valores.get('nombre', ''),
+        'apellido': valores.get('apellido', ''),
+        'email': email,
+        'rol': (valores.get('rol') or '').upper() or Usuario.ROL_CLIENTE,
+    })
+    if not serializer.is_valid():
+        resultado['estado'] = 'error'
+        resultado['errores'] = {campo: [str(e) for e in errs] for campo, errs in serializer.errors.items()}
+        return resultado
+
+    # Cuenta de autenticación huérfana (sin perfil) con el mismo email
+    if (User.objects.filter(username__iexact=email).exists()
+            or User.objects.filter(email__iexact=email).exists()):
+        resultado['estado'] = 'error'
+        resultado['errores'] = {'email': ['Ya existe una cuenta con este email.']}
+        return resultado
+
+    data = serializer.validated_data
+    try:
+        with transaction.atomic():
+            user = User(
+                username=email,
+                email=email,
+                is_active=False,
+                first_name=data['nombre'],
+                last_name=data['apellido'],
+            )
+            user.set_unusable_password()
+            user.save()
+            usuario = serializer.save(user=user, state=Usuario.STATE_PENDIENTE)
+            token = usuario.generar_token_activacion()
+    except Exception:
+        logger.exception('Error al importar usuario desde CSV (fila %s)', numero)
+        resultado['estado'] = 'error'
+        resultado['detalle'] = 'No se pudo crear el usuario.'
+        return resultado
+
+    resultado['estado'] = 'creado'
+    resultado['enlace_activacion'] = construir_enlace_activacion(token)
+    resultado['advertencia'] = None
+    try:
+        enviar_correo_activacion(usuario, token)
+    except Exception:
+        logger.exception('No se pudo enviar el correo de activación (fila %s)', numero)
+        resultado['advertencia'] = ('No se pudo enviar el correo de activación. '
+                                    'Comparte el enlace de activación manualmente.')
+    return resultado
+
+
+@extend_schema(
+    request={
+        'multipart/form-data': {
+            'type': 'object',
+            'properties': {'archivo': {'type': 'string', 'format': 'binary'}},
+            'required': ['archivo'],
+        }
+    },
+    responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+)
+@api_view(['POST'])
+@permission_classes([EsAdmin])
+def admin_usuarios_importar_csv(request):
+    archivo = request.FILES.get('archivo') or request.FILES.get('file')
+    if archivo is None:
+        return Response({'error': "Debes adjuntar un archivo CSV en el campo 'archivo'."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    filas, error = _leer_filas_csv(archivo)
+    if error:
+        return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
+
+    resultados = [_importar_fila(numero, valores) for numero, valores in filas]
+    creados = sum(1 for r in resultados if r['estado'] == 'creado')
+    cuerpo = {
+        'total_filas': len(resultados),
+        'creados': creados,
+        'errores': len(resultados) - creados,
+        'resultados': resultados,
+    }
+    codigo = status.HTTP_201_CREATED if creados else status.HTTP_200_OK
+    return Response(cuerpo, status=codigo)
